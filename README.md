@@ -55,6 +55,72 @@ function LoginPage() {
 | `display` / `qrSize` | `AuthMnQrButton` — `button` (default, modal) · `inline` (QR шууд, px default 96) |
 | `authUrl` / `apiUrl` | default `https://auth.mn` / `https://api.auth.mn` (staging бол сольж өгнө) |
 
+## Code mode (recommended)
+
+Token-ийг browser руу дамжуулахгүй — Auth.mn нэг удаагийн **code** (богино хугацаатай ID) өгч, таны **backend** түүнийг client_id/secret + PKCE-ээр token болгож солино. Шинэ props өгөхгүй бол бүх зүйл хуучнаараа (`?authToken=`, QR `onSuccess(token)`) ажиллана.
+
+**Шаардлага**
+
+1. Auth.mn admin дээр апп (client) бүртгэлтэй, `client_id` авсан байх.
+2. Redirect ашиглах бол `redirect_uri`-г Auth.mn admin-д бүртгэнэ — **яг тэнцүү** (scheme, host, port, path, trailing slash бүгд) таарах ёстой.
+3. Хэрэглэгч auth.mn дээр **SSO-г идэвхжүүлсэн** (Google Authenticator / TOTP 2FA тохируулсан) байх.
+4. Хуудас HTTPS (эсвэл localhost) дээр ажиллах — PKCE-д `crypto.subtle` хэрэгтэй.
+
+```tsx
+import { AuthMnLoginRow, useAuthMnCallback, type AuthMnCodeResult } from "auth-mn-react";
+
+const CLIENT_ID = "your-client-id";
+const REDIRECT_URI = "https://my.site/login"; // admin-д бүртгэсэнтэй яг адил
+
+async function exchange({ code, codeVerifier }: AuthMnCodeResult) {
+  // Өөрийн backend руу — тэнд authMn.sso.exchange({ code, codeVerifier }) дуудна
+  await fetch("/api/auth/authmn", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code, codeVerifier })
+  });
+}
+
+function LoginPage() {
+  // redirect-ээс ?code=…&state=… буцаж ирэхэд (state шалгагдана)
+  useAuthMnCallback({ onCode: exchange, onError: (m) => alert(m) });
+
+  return (
+    <AuthMnLoginRow
+      clientId={CLIENT_ID}
+      redirectUri={REDIRECT_URI}
+      onCode={exchange}            // QR-аар ирсэн code
+      qr={{ desc: "my.site" }}
+    />
+  );
+}
+```
+
+Backend (server SDK):
+
+```ts
+const { token, user } = await authMn.sso.exchange({ code, codeVerifier });
+```
+
+**Урсгал**
+
+- **Redirect** (`AuthMnButton` / `AuthMnLoginRow`, `clientId` + `redirectUri`): browser-т PKCE (`code_verifier` 64 тэмдэгт, `code_challenge = base64url(SHA-256(verifier))`) + `state` үүсгэж, verifier-ийг `sessionStorage`-д (`authmn:` prefix) хадгалаад
+  `auth.mn/sso?client_id=…&redirect_uri=…&code_challenge=…&code_challenge_method=S256&state=…` руу явна →
+  `redirect_uri?code=…&state=…` буцна → `useAuthMnCallback({ onCode })` state-ийг тулгаад `{ code, codeVerifier, state }` өгч, storage болон URL-ыг цэвэрлэнэ. `?error=` ирвэл `onError`.
+- **QR** (`AuthMnQrButton`, `clientId` + `onCode`): socket-оор `login-qr` `{ desc, client_id, code_challenge, state }` илгээнэ → апп дээр зөвшөөрөхөд `login-qr-success` `{ code, state }` ирнэ → state шалгаад `onCode({ code, codeVerifier, state })`. Verifier зөвхөн memory-д.
+
+| Шинэ prop / API | Хаана | Утга |
+|---|---|---|
+| `clientId` | `AuthMnButton`, `AuthMnQrButton`, `AuthMnLoginRow` | Code горимыг асаана |
+| `redirectUri` | `AuthMnButton`, `AuthMnLoginRow` | Бүртгэлтэй redirect_uri (`clientId`-тай хамт) |
+| `onCode` | `AuthMnQrButton`, `AuthMnLoginRow` | QR-аар ирсэн `{ code, codeVerifier, state }` |
+| `onError` | `AuthMnButton` | PKCE бэлтгэх алдаа (жнь. HTTPS биш) |
+| `useAuthMnCallback({ onToken?, onCode?, onError? })` | hook | Options хэлбэр; хуучин `useAuthMnCallback(fn)` хэвээр |
+| `redirectToAuthMnSso({ clientId, redirectUri, authUrl? })` | функц | Товчгүйгээр code горимоор redirect |
+| `createPkce()` | функц | `{ codeVerifier, codeChallenge, state }` |
+
+`useAuthMnCallback` нь `onCode` өгөөгүй үед `?code=` параметрт огт хүрэхгүй (бусад OAuth-тай зөрчилдөхгүй).
+
 ## Урсгал
 
 - **Redirect**: `auth.mn/login?redirect=<таны хуудас>` → нэвтэрсний дараа `<таны хуудас>?authToken=…` буцна → `useAuthMnCallback` барина.

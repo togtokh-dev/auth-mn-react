@@ -2,13 +2,22 @@ import { useEffect } from "react";
 import { AuthMnButton } from "./AuthMnButton";
 import { AuthMnQrButton } from "./AuthMnQrButton";
 import { ensureStyles } from "./styles";
-import type { AuthMnButtonProps, AuthMnQrButtonProps } from "./types";
+import type { AuthMnButtonProps, AuthMnCodeResult, AuthMnQrButtonProps } from "./types";
 
 export interface AuthMnLoginRowProps {
   /** Auth.mn товчны props */
   button?: Omit<AuthMnButtonProps, "fullWidth">;
-  /** QR-ийн props — onSuccess заавал */
-  qr: Omit<AuthMnQrButtonProps, "fullWidth">;
+  /** QR-ийн props — хуучин горимд onSuccess, code горимд onCode */
+  qr?: Omit<AuthMnQrButtonProps, "fullWidth">;
+  /**
+   * Code горим (санал болгох): товч болон QR хоёуланд дамжина
+   * (`button.clientId` / `qr.clientId` өгвөл тэр нь давуу).
+   */
+  clientId?: string;
+  /** Code горим: товчны redirect_uri (Auth.mn admin-д бүртгэсэн, яг тэнцүү) */
+  redirectUri?: string;
+  /** Code горим: QR-аар ирсэн `{ code, codeVerifier, state }` (`qr.onCode` өгвөл тэр нь давуу) */
+  onCode?: (result: AuthMnCodeResult) => void;
   /**
    * icon (default): баруун талд дөрвөлжин QR icon товч (дарвал modal-д QR)
    * inline: баруун талд QR кодыг шууд харуулна, зүүн талд товч + тайлбар
@@ -32,8 +41,11 @@ export interface AuthMnLoginRowProps {
  *   button: [ Auth.mn-ээр нэвтрэх (8/12) ] [ QR-аар нэвтрэх (4/12) ]
  */
 export function AuthMnLoginRow({
-  button,
-  qr,
+  button: buttonProps,
+  qr: qrProps,
+  clientId,
+  redirectUri,
+  onCode,
   qrDisplay = "icon",
   qrSize = 96,
   hint = "эсвэл Auth.mn аппаар QR уншуулна уу",
@@ -42,6 +54,25 @@ export function AuthMnLoginRow({
   className
 }: AuthMnLoginRowProps) {
   useEffect(ensureStyles, []);
+
+  // Code горимын top-level props-ыг дамжуулна; button/qr дотор өгсөн нь давуу.
+  // Шинэ props өгөөгүй бол өмнөхтэй яг адил.
+  const button: Omit<AuthMnButtonProps, "fullWidth"> | undefined =
+    clientId || redirectUri
+      ? {
+          ...(clientId ? { clientId } : {}),
+          ...(redirectUri ? { redirectUri } : {}),
+          ...buttonProps
+        }
+      : buttonProps;
+  const qr: Omit<AuthMnQrButtonProps, "fullWidth"> | undefined =
+    clientId || onCode
+      ? {
+          ...(clientId ? { clientId } : {}),
+          ...(onCode ? { onCode } : {}),
+          ...qrProps
+        }
+      : qrProps;
 
   if (qrDisplay === "icon") {
     return (

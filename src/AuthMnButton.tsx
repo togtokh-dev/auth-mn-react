@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { AuthMnLogo, ProviderIcon } from "./logo";
+import { createPkce, savePendingSso } from "./pkce";
 import { ensureStyles } from "./styles";
 import { DEFAULT_AUTH_URL, LABELS, type AuthMnButtonProps } from "./types";
 
@@ -9,9 +10,54 @@ export function currentCleanUrl(): string {
   return window.location.origin + window.location.pathname;
 }
 
-/** Auth.mn нэвтрэх хуудас руу redirect хийнэ */
-export function redirectToAuthMn(opts?: { authUrl?: string; redirectUrl?: string }): void {
+/**
+ * Code горим: PKCE + state үүсгэж verifier-ийг sessionStorage-д (`authmn:` prefix) хадгалаад
+ * `${authUrl}/sso?client_id=…&redirect_uri=…&code_challenge=…&code_challenge_method=S256&state=…` руу явна.
+ */
+export async function redirectToAuthMnSso(opts: {
+  clientId: string;
+  redirectUri: string;
+  authUrl?: string;
+}): Promise<void> {
   if (typeof window === "undefined") return;
+  const authUrl = (opts.authUrl || DEFAULT_AUTH_URL).replace(/\/$/, "");
+  const { codeVerifier, codeChallenge, state } = await createPkce();
+  savePendingSso(state, codeVerifier);
+  const q = new URLSearchParams({
+    client_id: opts.clientId,
+    redirect_uri: opts.redirectUri,
+    code_challenge: codeChallenge,
+    code_challenge_method: "S256",
+    state
+  });
+  window.location.href = `${authUrl}/sso?${q.toString()}`;
+}
+
+/**
+ * Auth.mn нэвтрэх хуудас руу redirect хийнэ.
+ * `clientId` + `redirectUri` өгвөл code горим (`redirectToAuthMnSso`), үгүй бол хуучнаараа.
+ */
+export function redirectToAuthMn(opts?: {
+  authUrl?: string;
+  redirectUrl?: string;
+  clientId?: string;
+  redirectUri?: string;
+  onError?: (message: string) => void;
+}): void {
+  if (typeof window === "undefined") return;
+  if (opts?.clientId && opts.redirectUri) {
+    redirectToAuthMnSso({ clientId: opts.clientId, redirectUri: opts.redirectUri, authUrl: opts.authUrl }).catch(
+      (e: unknown) => {
+        const msg = e instanceof Error ? e.message : String(e);
+        if (opts.onError) opts.onError(msg);
+        else console.error("[auth-mn-react]", msg);
+      }
+    );
+    return;
+  }
+  if (opts?.clientId && !opts.redirectUri) {
+    console.warn("[auth-mn-react] clientId өгсөн ч redirectUri байхгүй тул хуучин (authToken) горимоор явлаа.");
+  }
   const authUrl = (opts?.authUrl || DEFAULT_AUTH_URL).replace(/\/$/, "");
   const back = opts?.redirectUrl || currentCleanUrl();
   window.location.href = `${authUrl}/login?redirect=${encodeURIComponent(back)}`;
@@ -23,6 +69,7 @@ export function redirectToAuthMn(opts?: { authUrl?: string; redirectUrl?: string
  * Баруун талын жижиг лого нь Auth.mn-ээр Google/Facebook/Steam г.м. бүх
  * 3rd party нэвтрэлт орж ирдгийг ойлгуулна (providers prop-оор солино, [] бол нуугдана).
  * Нэвтэрсний дараа redirectUrl?authToken=... буцна → `useAuthMnCallback`.
+ * `clientId` + `redirectUri` өгвөл code горим: redirectUri?code=…&state=… → `useAuthMnCallback({ onCode })`.
  */
 export function AuthMnButton({
   authUrl,
@@ -31,6 +78,9 @@ export function AuthMnButton({
   label,
   onClick,
   providers = ["google", "facebook", "steam"],
+  clientId,
+  redirectUri,
+  onError,
   theme = "dark",
   size = "md",
   radius = 10,
@@ -61,7 +111,9 @@ export function AuthMnButton({
       style={{ borderRadius: radius, ...style }}
       disabled={disabled}
       aria-label={text}
-      onClick={() => (onClick ? onClick() : redirectToAuthMn({ authUrl, redirectUrl }))}
+      onClick={() =>
+        onClick ? onClick() : redirectToAuthMn({ authUrl, redirectUrl, clientId, redirectUri, onError })
+      }
     >
       <span className="amr-btn__logo">
         <AuthMnLogo

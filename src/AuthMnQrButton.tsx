@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import QRCode from "react-qr-code";
 import { io, type Socket } from "socket.io-client";
 import { AuthMnLogo, QrIcon } from "./logo";
+import { createPkce, type AuthMnPkce } from "./pkce";
 import { ensureStyles } from "./styles";
 import {
   DEFAULT_API_URL,
@@ -24,6 +25,9 @@ type Push<T> = { data: T };
  *
  * Урсгал: socket → `login-qr` → `login-qr-create` {uuid} → QR → апп зөвшөөрөх →
  *         `login-qr-success` {token} → onSuccess(token)
+ *
+ * Code горим (`clientId` өгвөл): `login-qr` {desc, client_id, code_challenge, state} →
+ *         `login-qr-success` {code, state} → state шалгаад onCode({ code, codeVerifier, state })
  */
 export function AuthMnQrButton({
   apiUrl = DEFAULT_API_URL,
@@ -33,6 +37,8 @@ export function AuthMnQrButton({
   qrValue,
   onSuccess,
   onError,
+  clientId,
+  onCode,
   expiresIn = 300,
   display = "button",
   qrSize = 96,
@@ -57,11 +63,14 @@ export function AuthMnQrButton({
   const [errorMsg, setErrorMsg] = useState("");
   const socketRef = useRef<Socket | null>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  /** Code горим: PKCE verifier + state — зөвхөн memory-д */
+  const pkceRef = useRef<AuthMnPkce | null>(null);
 
   const teardown = useCallback(() => {
     socketRef.current?.removeAllListeners();
     socketRef.current?.disconnect();
     socketRef.current = null;
+    pkceRef.current = null;
     if (timerRef.current) clearInterval(timerRef.current);
     timerRef.current = null;
   }, []);
@@ -90,7 +99,25 @@ export function AuthMnQrButton({
     socketRef.current = socket;
 
     const siteDesc = desc || (typeof window !== "undefined" ? window.location.host : "web");
-    socket.on("connect", () => socket.emit("login-qr", { desc: siteDesc }));
+    socket.on("connect", () => {
+      if (!clientId) {
+        socket.emit("login-qr", { desc: siteDesc });
+        return;
+      }
+      // Code горим: холболт бүрт шинэ PKCE + state (verifier зөвхөн memory-д)
+      createPkce()
+        .then((pkce) => {
+          if (socketRef.current !== socket) return;
+          pkceRef.current = pkce;
+          socket.emit("login-qr", {
+            desc: siteDesc,
+            client_id: clientId,
+            code_challenge: pkce.codeChallenge,
+            state: pkce.state
+          });
+        })
+        .catch((e: unknown) => fail(e instanceof Error ? e.message : String(e)));
+    });
 
     socket.on("login-qr-create", (p: Push<{ uuid: string }>) => {
       const id = p?.data?.uuid;
@@ -122,19 +149,40 @@ export function AuthMnQrButton({
       setPhase("rejected");
     });
 
-    socket.on("login-qr-success", (p: Push<{ token: string }>) => {
-      const token = p?.data?.token;
-      if (!token) return fail("Token ирсэнгүй.");
-      setPhase("success");
-      teardown();
-      setTimeout(() => {
-        setOpen(false);
-        onSuccess(token);
-      }, 600);
-    });
+    socket.on(
+      "login-qr-success",
+      (p: Push<{ token?: string; code?: string; state?: string | null }>) => {
+        const data = p?.data;
+        // Code горим: { code, state } — state-ийг шалгаад onCode
+        if (data?.code) {
+          const pkce = pkceRef.current;
+          if (!pkce || !data.state || data.state !== pkce.state) {
+            teardown();
+            return fail("State таарахгүй байна. Шинэ QR авна уу.");
+          }
+          const result = { code: data.code, codeVerifier: pkce.codeVerifier, state: pkce.state };
+          setPhase("success");
+          teardown();
+          setTimeout(() => {
+            setOpen(false);
+            onCode?.(result);
+          }, 600);
+          return;
+        }
+        // Хуучин горим: { token }
+        const token = data?.token;
+        if (!token) return fail("Token ирсэнгүй.");
+        setPhase("success");
+        teardown();
+        setTimeout(() => {
+          setOpen(false);
+          onSuccess?.(token);
+        }, 600);
+      }
+    );
 
     socket.on("connect_error", () => fail("Auth.mn сервертэй холбогдож чадсангүй."));
-  }, [apiUrl, socketPath, desc, expiresIn, teardown, fail, onSuccess]);
+  }, [apiUrl, socketPath, desc, expiresIn, teardown, fail, onSuccess, clientId, onCode]);
 
   // inline: mount дээр эхэлж unmount дээр салгана; button: modal нээхэд эхэлж хаахад салгана
   useEffect(() => {

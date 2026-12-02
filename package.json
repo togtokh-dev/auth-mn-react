@@ -1,6 +1,6 @@
 {
   "name": "auth-mn-react",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Drop-in \"Sign in with Auth.mn\" React component supporting redirect and QR (socket) login, with no CSS-framework dependency.",
   "main": "dist/index.js",
   "module": "dist/index.mjs",
